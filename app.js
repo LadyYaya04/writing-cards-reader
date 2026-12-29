@@ -176,7 +176,37 @@
       window.marked.setOptions({ gfm: true, breaks: true });
       return window.marked.parse(md);
     }
-    return `<pre>${escapeHtml(md)}</pre>`;
+    // 离线/CDN 不可用时的轻量 Markdown 兜底渲染
+    const inline = (s) => escapeHtml(s)
+      .replace(/`([^`]+)`/g, "<code>$1</code>")
+      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/\*([^*]+)\*/g, "<em>$1</em>")
+      .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2">$1</a>');
+    const lines = md.replace(/\r\n/g, "\n").split("\n");
+    const out = [];
+    let inCode = false, inUl = false;
+    const closeUl = () => { if (inUl) { out.push("</ul>"); inUl = false; } };
+    for (const line of lines) {
+      if (line.startsWith("```")) {
+        closeUl();
+        out.push(inCode ? "</code></pre>" : "<pre><code>");
+        inCode = !inCode;
+        continue;
+      }
+      if (inCode) { out.push(escapeHtml(line) + "\n"); continue; }
+      const h = line.match(/^(#{1,4})\s+(.*)$/);
+      if (h) { closeUl(); out.push(`<h${h[1].length}>${inline(h[2])}</h${h[1].length}>`); continue; }
+      if (/^---+$/.test(line.trim())) { closeUl(); out.push("<hr>"); continue; }
+      const li = line.match(/^\s*[-*+]\s+(.*)$/);
+      if (li) { if (!inUl) { out.push("<ul>"); inUl = true; } out.push(`<li>${inline(li[1])}</li>`); continue; }
+      if (line.startsWith(">")) { closeUl(); out.push(`<blockquote><p>${inline(line.replace(/^>\s?/, ""))}</p></blockquote>`); continue; }
+      if (!line.trim()) { closeUl(); continue; }
+      closeUl();
+      out.push(`<p>${inline(line)}</p>`);
+    }
+    closeUl();
+    if (inCode) out.push("</code></pre>");
+    return out.join("\n");
   }
 
   function resolveRelativePath(basePath, href) {
