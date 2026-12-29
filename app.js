@@ -1,0 +1,579 @@
+(() => {
+  const LS = {
+    cfg: "wc_cfg_v1",
+    prefs: "wc_prefs_v1",
+    tree: "wc_tree_v1",
+    favs: "wc_favs_v1",
+    last: "wc_last_v1",
+    docPrefix: "wc_doc_v1:"
+  };
+
+  const DEFAULT_CFG = { repo: "LadyYaya04/writing-cards", branch: "main", token: "" };
+  const DEFAULT_PREFS = { theme: "sepia", fontSize: 16, font: "sans" };
+
+  let cfg = loadJSON(LS.cfg, DEFAULT_CFG);
+  let prefs = loadJSON(LS.prefs, DEFAULT_PREFS);
+  let favs = new Set(loadJSON(LS.favs, []));
+  let files = loadJSON(LS.tree, []); // [{path, sha, ext, dir, name, title}]
+  let currentPath = null;
+  let currentTab = "all";
+
+  const $ = (id) => document.getElementById(id);
+
+  function loadJSON(key, fallback) {
+    try {
+      const v = localStorage.getItem(key);
+      return v ? JSON.parse(v) : fallback;
+    } catch { return fallback; }
+  }
+  function saveJSON(key, val) {
+    try { localStorage.setItem(key, JSON.stringify(val)); } catch {}
+  }
+
+  let toastTimer = null;
+  function toast(msg) {
+    const el = $("toast");
+    el.textContent = msg;
+    el.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.hidden = true; }, 2400);
+  }
+
+  function applyPrefs() {
+    document.documentElement.setAttribute("data-theme", prefs.theme);
+    document.documentElement.setAttribute("data-font", prefs.font);
+    document.documentElement.style.setProperty("--font-size", prefs.fontSize + "px");
+    const meta = $("meta-theme");
+    meta.setAttribute("content", prefs.theme === "dark" ? "#14161a" : prefs.theme === "light" ? "#f8f9fa" : "#f4efe6");
+    $("font-val").textContent = prefs.fontSize;
+    document.querySelectorAll("[data-set-theme]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.setTheme === prefs.theme);
+    });
+    document.querySelectorAll("[data-set-font]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.setFont === prefs.font);
+    });
+    saveJSON(LS.prefs, prefs);
+  }
+
+  function splitPath(p) {
+    const parts = p.split("/");
+    const name = parts.pop();
+    const dir = parts.join("/") || "首页";
+    const ext = (name.includes(".") ? name.split(".").pop() : "").toLowerCase();
+    const title = name.replace(/\.(md|docx)$/i, "");
+    return { path: p, dir, name, ext, title };
+  }
+
+  function prettyDir(dir) {
+    if (dir === "首页") return "首页索引";
+    if (dir === "Antigravity研读与卡司训练") return "Antigravity 研读与卡司";
+    if (dir === "chatgpt独立研读与卡司训练") return "ChatGPT 独立研读与卡司";
+    if (dir === "Gemini研读") return "Gemini 研读";
+    if (dir === "麦基小说工程指导") return "麦基小说工程指导";
+    if (dir.startsWith("麦基小说工程指导/")) return "麦基 · " + dir.split("/").slice(1).join(" / ");
+    return dir;
+  }
+
+  async function ghFetch(endpoint) {
+    const url = `https://api.github.com${endpoint}`;
+    const res = await fetch(url, {
+      headers: {
+        Authorization: `Bearer ${cfg.token}`,
+        Accept: "application/vnd.github+json"
+      }
+    });
+    if (!res.ok) {
+      if (res.status === 401) throw new Error("Token 无效或已过期，请在设置中重新填写。");
+      if (res.status === 403) throw new Error("权限不足或请求受限，请确认 Token 勾选了 writing-cards 的 Contents Read-only。");
+      if (res.status === 404) throw new Error("找不到仓库或分支，请检查仓库名、分支及 Token 权限范围。");
+      throw new Error(`GitHub API 错误 (${res.status})`);
+    }
+    return res;
+  }
+
+  async function syncTree(showMsg = true) {
+    if (!cfg.token) { showSetup(); return; }
+    if (showMsg) toast("正在同步目录…");
+    try {
+      const res = await ghFetch(`/repos/${cfg.repo}/git/trees/${encodeURIComponent(cfg.branch)}?recursive=1`);
+      const data = await res.json();
+      files = (data.tree || [])
+        .filter((it) => it.type === "blob" && /\.(md|docx)$/i.test(it.path))
+        .map((it) => ({ ...splitPath(it.path), sha: it.sha }))
+        .sort((a, b) => a.path.localeCompare(b.path, "zh-CN"));
+      saveJSON(LS.tree, files);
+      $("repo-badge").textContent = `${files.length} 篇`;
+      renderTree();
+      renderHome();
+      if (showMsg) toast(`同步完成：共 ${files.length} 篇`);
+    } catch (e) {
+      if (showMsg) toast(e.message);
+      throw e;
+    }
+  }
+
+  function decodeBase64UTF8(b64) {
+    const bin = atob(b64.replace(/\s+/g, ""));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder("utf-8").decode(bytes);
+  }
+
+  async function fetchFileContent(file) {
+    const cacheKey = LS.docPrefix + file.path;
+    const cached = loadJSON(cacheKey, null);
+    if (cached && cached.sha === file.sha) return cached.text;
+
+    const encodedPath = file.path.split("/").map(encodeURIComponent).join("/");
+    const res = await ghFetch(`/repos/${cfg.repo}/contents/${encodedPath}?ref=${encodeURIComponent(cfg.branch)}`);
+    const data = await res.json();
+    if (!data.content) {
+      const rawRes = await fetch(`https://api.github.com/repos/${cfg.repo}/git/blobs/${file.sha}`, {
+        headers: { Authorization: `Bearer ${cfg.token}`, Accept: "application/vnd.github.raw" }
+      });
+      if (!rawRes.ok) throw new Error("读取文件失败");
+      const text = await rawRes.text();
+      saveJSON(cacheKey, { sha: file.sha, text });
+      return text;
+    }
+    const text = decodeBase64UTF8(data.content);
+    saveJSON(cacheKey, { sha: file.sha, text });
+    return text;
+  }
+
+  function convertCallouts(md) {
+    // 将 Obsidian 折叠 callout (> [!type]- 标题) 转为友好 <details>
+    const lines = md.split("\n");
+    const out = [];
+    let i = 0;
+    while (i < lines.length) {
+      const m = lines[i].match(/^>\s*\[!([a-zA-Z0-9_-]+)\]([+-]?)\s*(.*)$/);
+      if (m) {
+        const open = m[2] === "+" || m[2] === "";
+        const title = m[3].trim() || m[1];
+        const body = [];
+        i++;
+        while (i < lines.length && lines[i].startsWith(">")) {
+          body.push(lines[i].replace(/^>\s?/, ""));
+          i++;
+        }
+        const innerHtml = renderMdRaw(body.join("\n"));
+        out.push(`<details class="callout"${open ? " open" : ""}><summary>${escapeHtml(title)}</summary><div class="callout-body">${innerHtml}</div></details>`);
+        continue;
+      }
+      out.push(lines[i]);
+      i++;
+    }
+    return out.join("\n");
+  }
+
+  function escapeHtml(s) {
+    return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+
+  function renderMdRaw(md) {
+    if (window.marked) {
+      window.marked.setOptions({ gfm: true, breaks: true });
+      return window.marked.parse(md);
+    }
+    return `<pre>${escapeHtml(md)}</pre>`;
+  }
+
+  function resolveRelativePath(basePath, href) {
+    if (/^(https?:|mailto:|#)/i.test(href)) return null;
+    const clean = decodeURIComponent(href.split("#")[0]);
+    const baseParts = basePath.split("/");
+    baseParts.pop();
+    const parts = baseParts.concat(clean.split("/"));
+    const stack = [];
+    for (const part of parts) {
+      if (!part || part === ".") continue;
+      if (part === "..") stack.pop();
+      else stack.push(part);
+    }
+    return stack.join("/");
+  }
+
+  function showSetup(errMsg = "") {
+    $("setup-view").hidden = false;
+    $("home-view").hidden = true;
+    $("reader-view").hidden = true;
+    $("btn-fav").hidden = true;
+    $("btn-toc").hidden = true;
+    $("topbar-title").textContent = "训练卡司阅读器";
+    $("setup-repo").value = cfg.repo;
+    $("setup-branch").value = cfg.branch;
+    $("setup-token").value = cfg.token || "";
+    const err = $("setup-error");
+    err.textContent = errMsg;
+    err.hidden = !errMsg;
+  }
+
+  function showHome() {
+    currentPath = null;
+    $("setup-view").hidden = true;
+    $("home-view").hidden = false;
+    $("reader-view").hidden = true;
+    $("btn-fav").hidden = true;
+    $("btn-toc").hidden = true;
+    $("topbar-title").textContent = "训练卡司书架";
+    $("progress-bar").style.width = "0%";
+    renderHome();
+    renderTree();
+    window.scrollTo({ top: 0 });
+  }
+
+  function groupFiles(list) {
+    const map = new Map();
+    for (const f of list) {
+      if (!map.has(f.dir)) map.set(f.dir, []);
+      map.get(f.dir).push(f);
+    }
+    const order = [
+      "首页",
+      "Antigravity研读与卡司训练",
+      "麦基小说工程指导",
+      "chatgpt独立研读与卡司训练",
+      "Gemini研读"
+    ];
+    return Array.from(map.entries()).sort((a, b) => {
+      const ia = order.indexOf(a[0]);
+      const ib = order.indexOf(b[0]);
+      if (ia !== -1 || ib !== -1) return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+      return a[0].localeCompare(b[0], "zh-CN");
+    });
+  }
+
+  function renderHome() {
+    const mdCount = files.filter((f) => f.ext === "md").length;
+    const docxCount = files.filter((f) => f.ext === "docx").length;
+    $("home-stats").textContent = `已连接私有库 ${cfg.repo} · 共 ${mdCount} 篇卡片${docxCount ? ` · ${docxCount} 个 Word 文档` : ""}`;
+
+    const last = loadJSON(LS.last, null);
+    const cbox = $("continue-box");
+    const lastFile = last && files.find((f) => f.path === last.path);
+    if (lastFile) {
+      cbox.hidden = false;
+      cbox.innerHTML = `<div><small>继续阅读</small><strong>${escapeHtml(lastFile.title)}</strong></div><span style="color:var(--muted)">›</span>`;
+      cbox.onclick = () => openFile(lastFile.path);
+    } else {
+      cbox.hidden = true;
+    }
+
+    const wrap = $("home-groups");
+    wrap.innerHTML = "";
+    for (const [dir, items] of groupFiles(files)) {
+      const card = document.createElement("div");
+      card.className = "group-card";
+      const h2 = document.createElement("h2");
+      h2.innerHTML = `${escapeHtml(prettyDir(dir))} <span>${items.length} 篇</span>`;
+      card.appendChild(h2);
+
+      const list = document.createElement("div");
+      list.className = "group-links";
+      const preview = items.slice(0, 6);
+      for (const f of preview) {
+        const btn = document.createElement("button");
+        btn.className = "group-link";
+        btn.innerHTML = `<span>${escapeHtml(f.title)}</span>${f.ext === "docx" ? '<span class="ext-tag">DOCX</span>' : ""}`;
+        btn.onclick = () => openFile(f.path);
+        list.appendChild(btn);
+      }
+      card.appendChild(list);
+
+      if (items.length > 6) {
+        const more = document.createElement("button");
+        more.className = "group-more";
+        more.textContent = `查看全部 ${items.length} 篇 →`;
+        more.onclick = () => openDrawer();
+        card.appendChild(more);
+      }
+      wrap.appendChild(card);
+    }
+  }
+
+  function renderTree() {
+    const kw = ($("search-input").value || "").trim().toLowerCase();
+    const wrap = $("file-tree");
+    wrap.innerHTML = "";
+    let list = currentTab === "fav" ? files.filter((f) => favs.has(f.path)) : files;
+    if (kw) {
+      list = list.filter((f) => f.title.toLowerCase().includes(kw) || f.path.toLowerCase().includes(kw));
+    }
+    if (!list.length) {
+      wrap.innerHTML = `<div class="empty-hint">${currentTab === "fav" ? "还没有收藏的卡司" : "没有找到匹配的文档"}</div>`;
+      return;
+    }
+
+    for (const [dir, items] of groupFiles(list)) {
+      const details = document.createElement("details");
+      details.className = "tree-group";
+      details.open = !!kw || items.some((f) => f.path === currentPath) || dir === "Antigravity研读与卡司训练" || dir === "麦基小说工程指导";
+      const summary = document.createElement("summary");
+      summary.innerHTML = `<span>${escapeHtml(prettyDir(dir))}</span><span class="count">${items.length}</span>`;
+      details.appendChild(summary);
+
+      for (const f of items) {
+        const btn = document.createElement("button");
+        btn.className = "tree-item" + (f.path === currentPath ? " active" : "");
+        btn.innerHTML = `<span>${escapeHtml(f.title)}</span>${f.ext === "docx" ? '<span class="ext-tag">DOCX</span>' : favs.has(f.path) ? '<span style="color:var(--accent)">★</span>' : ""}`;
+        btn.onclick = () => {
+          closeDrawers();
+          openFile(f.path);
+        };
+        details.appendChild(btn);
+      }
+      wrap.appendChild(details);
+    }
+  }
+
+  async function downloadDocx(file) {
+    toast("正在下载文档…");
+    try {
+      const res = await fetch(`https://api.github.com/repos/${cfg.repo}/git/blobs/${file.sha}`, {
+        headers: { Authorization: `Bearer ${cfg.token}`, Accept: "application/vnd.github.raw" }
+      });
+      if (!res.ok) throw new Error("下载失败");
+      const blob = await res.blob();
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = file.name;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    } catch (e) {
+      toast(e.message);
+    }
+  }
+
+  async function openFile(path) {
+    const file = files.find((f) => f.path === path);
+    if (!file) { toast("找不到该文件"); return; }
+
+    currentPath = file.path;
+    saveJSON(LS.last, { path: file.path, at: Date.now() });
+
+    $("setup-view").hidden = true;
+    $("home-view").hidden = true;
+    $("reader-view").hidden = false;
+    $("btn-fav").hidden = false;
+    $("btn-fav").classList.toggle("active", favs.has(file.path));
+    $("topbar-title").textContent = file.title;
+    $("doc-folder").textContent = prettyDir(file.dir);
+    $("doc-reading-time").textContent = "";
+    renderTree();
+
+    const body = $("doc-body");
+    if (file.ext === "docx") {
+      $("btn-toc").hidden = true;
+      body.innerHTML = `<div class="docx-card"><h2>${escapeHtml(file.title)}</h2><p>这是一个 Word (.docx) 文档，手机浏览器无法直接按电子书排版预览，你可以点击下方按钮从私有仓库直接下载后打开。</p><button type="button" id="btn-dl-docx" class="primary-btn">下载 .docx 文件</button></div>`;
+      $("btn-dl-docx").onclick = () => downloadDocx(file);
+      renderPrevNext(file);
+      window.scrollTo({ top: 0 });
+      return;
+    }
+
+    body.innerHTML = `<div class="empty-hint">正在加载内容…</div>`;
+    try {
+      const md = await fetchFileContent(file);
+      const mins = Math.max(1, Math.round(md.replace(/\s+/g, "").length / 450));
+      $("doc-reading-time").textContent = `约 ${mins} 分钟`;
+
+      const html = renderMdRaw(convertCallouts(md));
+      body.innerHTML = html;
+
+      // 表格横向滚动包裹
+      body.querySelectorAll("table").forEach((tbl) => {
+        const w = document.createElement("div");
+        w.className = "table-wrap";
+        tbl.parentNode.insertBefore(w, tbl);
+        w.appendChild(tbl);
+      });
+
+      // 站内相对链接拦截
+      body.querySelectorAll("a").forEach((a) => {
+        const href = a.getAttribute("href") || "";
+        const target = resolveRelativePath(file.path, href);
+        if (target) {
+          const hit = files.find((f) => f.path === target || f.path === target.replace(/\/$/, "") + "/README.md");
+          if (hit) {
+            a.onclick = (ev) => { ev.preventDefault(); openFile(hit.path); };
+          } else {
+            a.onclick = (ev) => { ev.preventDefault(); openDrawer(); };
+          }
+        } else {
+          a.target = "_blank";
+          a.rel = "noopener";
+        }
+      });
+
+      // 构建大纲
+      buildToc();
+      renderPrevNext(file);
+      window.scrollTo({ top: 0 });
+      $("progress-bar").style.width = "0%";
+    } catch (e) {
+      body.innerHTML = `<div class="error-msg">${escapeHtml(e.message)}</div>`;
+    }
+  }
+
+  function buildToc() {
+    const headings = Array.from($("doc-body").querySelectorAll("h1, h2, h3"));
+    const toc = $("toc-list");
+    toc.innerHTML = "";
+    $("btn-toc").hidden = headings.length < 2;
+    headings.forEach((h, idx) => {
+      h.id = h.id || `sec-${idx}`;
+      const btn = document.createElement("button");
+      btn.className = `toc-item lvl-${h.tagName[1]}`;
+      btn.textContent = h.textContent;
+      btn.onclick = () => {
+        closeDrawers();
+        h.scrollIntoView({ behavior: "smooth", block: "start" });
+      };
+      toc.appendChild(btn);
+    });
+  }
+
+  function renderPrevNext(file) {
+    const idx = files.findIndex((f) => f.path === file.path);
+    const prev = idx > 0 ? files[idx - 1] : null;
+    const next = idx >= 0 && idx < files.length - 1 ? files[idx + 1] : null;
+    const bp = $("btn-prev");
+    const bn = $("btn-next");
+    if (prev) {
+      bp.hidden = false;
+      bp.innerHTML = `<small>← 上一篇</small>${escapeHtml(prev.title)}`;
+      bp.onclick = () => openFile(prev.path);
+    } else bp.hidden = true;
+    if (next) {
+      bn.hidden = false;
+      bn.className = "nav-btn next";
+      bn.innerHTML = `<small>下一篇 →</small>${escapeHtml(next.title)}`;
+      bn.onclick = () => openFile(next.path);
+    } else bn.hidden = true;
+  }
+
+  function openDrawer() {
+    $("drawer").classList.add("open");
+    $("toc-drawer").classList.remove("open");
+    $("drawer-backdrop").hidden = false;
+  }
+  function openToc() {
+    $("toc-drawer").classList.add("open");
+    $("drawer").classList.remove("open");
+    $("drawer-backdrop").hidden = false;
+  }
+  function closeDrawers() {
+    $("drawer").classList.remove("open");
+    $("toc-drawer").classList.remove("open");
+    $("drawer-backdrop").hidden = true;
+  }
+
+  // 事件绑定
+  $("btn-menu").onclick = openDrawer;
+  $("btn-toc").onclick = openToc;
+  $("btn-toc-close").onclick = closeDrawers;
+  $("drawer-backdrop").onclick = closeDrawers;
+  $("topbar-title").onclick = () => { if (cfg.token) showHome(); };
+
+  $("btn-fav").onclick = () => {
+    if (!currentPath) return;
+    if (favs.has(currentPath)) { favs.delete(currentPath); toast("已取消收藏"); }
+    else { favs.add(currentPath); toast("已收藏"); }
+    saveJSON(LS.favs, Array.from(favs));
+    $("btn-fav").classList.toggle("active", favs.has(currentPath));
+    renderTree();
+  };
+
+  $("search-input").oninput = renderTree;
+  document.querySelectorAll(".dtab").forEach((b) => {
+    b.onclick = () => {
+      currentTab = b.dataset.dtab;
+      document.querySelectorAll(".dtab").forEach((x) => x.classList.toggle("active", x === b));
+      renderTree();
+    };
+  });
+
+  $("btn-sync").onclick = () => syncTree(true);
+
+  $("btn-settings").onclick = () => {
+    $("cfg-repo").value = cfg.repo;
+    $("cfg-branch").value = cfg.branch;
+    $("cfg-token").value = cfg.token;
+    $("settings-modal").hidden = false;
+  };
+  $("btn-settings-close").onclick = () => { $("settings-modal").hidden = true; };
+  $("settings-modal").onclick = (e) => { if (e.target === $("settings-modal")) $("settings-modal").hidden = true; };
+
+  document.querySelectorAll("[data-set-theme]").forEach((b) => {
+    b.onclick = () => { prefs.theme = b.dataset.setTheme; applyPrefs(); };
+  });
+  document.querySelectorAll("[data-set-font]").forEach((b) => {
+    b.onclick = () => { prefs.font = b.dataset.setFont; applyPrefs(); };
+  });
+  $("font-dec").onclick = () => { prefs.fontSize = Math.max(13, prefs.fontSize - 1); applyPrefs(); };
+  $("font-inc").onclick = () => { prefs.fontSize = Math.min(22, prefs.fontSize + 1); applyPrefs(); };
+
+  $("btn-save-cfg").onclick = async () => {
+    cfg = {
+      repo: $("cfg-repo").value.trim() || DEFAULT_CFG.repo,
+      branch: $("cfg-branch").value.trim() || "main",
+      token: $("cfg-token").value.trim()
+    };
+    saveJSON(LS.cfg, cfg);
+    $("settings-modal").hidden = true;
+    if (!cfg.token) { showSetup(); return; }
+    try { await syncTree(true); showHome(); } catch {}
+  };
+
+  $("btn-clear-cfg").onclick = () => {
+    cfg.token = "";
+    saveJSON(LS.cfg, cfg);
+    Object.keys(localStorage).forEach((k) => { if (k.startsWith(LS.docPrefix)) localStorage.removeItem(k); });
+    localStorage.removeItem(LS.tree);
+    files = [];
+    $("settings-modal").hidden = true;
+    showSetup();
+    toast("已清除本机 Token 与缓存");
+  };
+
+  $("btn-connect").onclick = async () => {
+    cfg = {
+      repo: $("setup-repo").value.trim() || DEFAULT_CFG.repo,
+      branch: $("setup-branch").value.trim() || "main",
+      token: $("setup-token").value.trim()
+    };
+    if (!cfg.token) { showSetup("请先粘贴 GitHub 只读 Token。"); return; }
+    saveJSON(LS.cfg, cfg);
+    $("btn-connect").textContent = "连接中…";
+    try {
+      await syncTree(false);
+      showHome();
+      toast("连接成功，开始阅读吧");
+    } catch (e) {
+      showSetup(e.message);
+    } finally {
+      $("btn-connect").textContent = "连接并开始阅读";
+    }
+  };
+
+  window.addEventListener("scroll", () => {
+    if ($("reader-view").hidden) return;
+    const h = document.documentElement;
+    const max = h.scrollHeight - h.clientHeight;
+    const pct = max > 0 ? Math.min(100, Math.max(0, (h.scrollTop / max) * 100)) : 0;
+    $("progress-bar").style.width = pct.toFixed(1) + "%";
+  }, { passive: true });
+
+  // 初始化
+  applyPrefs();
+  if (!cfg.token) {
+    showSetup();
+  } else if (files.length) {
+    $("repo-badge").textContent = `${files.length} 篇`;
+    showHome();
+    syncTree(false).catch(() => {});
+  } else {
+    syncTree(false).then(() => showHome()).catch((e) => showSetup(e.message));
+  }
+})();

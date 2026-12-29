@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="sepia">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>训练卡司阅读器</title>
+  <meta name="description" content="连接私有仓库 writing-cards 的移动端电子书阅读器">
+  <link rel="manifest" href="manifest.json">
+  <meta name="theme-color" content="#f4efe6" id="meta-theme">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon.svg">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="训练卡司">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="progress-bar" class="progress-bar"></div>
+
+  <!-- 顶部栏 -->
+  <header class="topbar">
+    <button type="button" id="btn-menu" class="icon-btn" aria-label="打开目录" title="目录">
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h12"/></svg>
+    </button>
+    <div class="topbar-title" id="topbar-title">训练卡司阅读器</div>
+    <div class="topbar-actions">
+      <button type="button" id="btn-fav" class="icon-btn" aria-label="收藏" title="收藏当前卡司" hidden>
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 17.3l-5.8 3.1 1.1-6.5L2.6 9.3l6.5-.9L12 2.5l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5z"/></svg>
+      </button>
+      <button type="button" id="btn-toc" class="icon-btn" aria-label="本文大纲" title="本文大纲" hidden>
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
+      </button>
+      <button type="button" id="btn-settings" class="icon-btn" aria-label="阅读设置" title="阅读设置">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h10M18 7h2M14 5v4M4 17h4M12 17h8M8 15v4"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- 左侧目录抽屉 -->
+  <div id="drawer-backdrop" class="backdrop" hidden></div>
+  <aside id="drawer" class="drawer" aria-label="文档目录">
+    <div class="drawer-head">
+      <div class="drawer-brand">
+        <strong>训练卡司</strong>
+        <span id="repo-badge" class="repo-badge">未连接</span>
+      </div>
+      <button type="button" id="btn-sync" class="text-btn" title="同步最新卡司">↻ 同步</button>
+    </div>
+    <div class="drawer-search">
+      <input id="search-input" type="search" placeholder="搜索卡司标题或关键词..." autocomplete="off">
+    </div>
+    <div class="drawer-tabs">
+      <button type="button" class="dtab active" data-dtab="all">全部目录</button>
+      <button type="button" class="dtab" data-dtab="fav">收藏</button>
+    </div>
+    <nav id="file-tree" class="file-tree"></nav>
+  </aside>
+
+  <!-- 右侧大纲抽屉 -->
+  <aside id="toc-drawer" class="toc-drawer" aria-label="本文大纲">
+    <div class="drawer-head">
+      <strong>本文大纲</strong>
+      <button type="button" id="btn-toc-close" class="text-btn">关闭</button>
+    </div>
+    <nav id="toc-list" class="toc-list"></nav>
+  </aside>
+
+  <!-- 设置弹窗 -->
+  <div id="settings-modal" class="modal" hidden>
+    <div class="modal-card">
+      <div class="modal-head">
+        <strong>阅读与连接设置</strong>
+        <button type="button" id="btn-settings-close" class="text-btn">关闭</button>
+      </div>
+      <div class="setting-row">
+        <span>主题底色</span>
+        <div class="seg" role="group" aria-label="主题">
+          <button type="button" data-set-theme="light">纸白</button>
+          <button type="button" data-set-theme="sepia">护眼</button>
+          <button type="button" data-set-theme="dark">夜间</button>
+        </div>
+      </div>
+      <div class="setting-row">
+        <span>字体大小</span>
+        <div class="seg">
+          <button type="button" id="font-dec">A-</button>
+          <span id="font-val" class="font-val">16</span>
+          <button type="button" id="font-inc">A+</button>
+        </div>
+      </div>
+      <div class="setting-row">
+        <span>正文字体</span>
+        <div class="seg">
+          <button type="button" data-set-font="sans">无衬线</button>
+          <button type="button" data-set-font="serif">宋体书卷</button>
+        </div>
+      </div>
+      <hr class="divider">
+      <div class="setting-stack">
+        <label>私有仓库地址</label>
+        <input id="cfg-repo" type="text" value="LadyYaya04/writing-cards" autocomplete="off">
+      </div>
+      <div class="setting-stack">
+        <label>分支</label>
+        <input id="cfg-branch" type="text" value="main" autocomplete="off">
+      </div>
+      <div class="setting-stack">
+        <label>GitHub Token（仅存本机浏览器）</label>
+        <input id="cfg-token" type="password" placeholder="github_pat_... 或 ghp_..." autocomplete="off">
+      </div>
+      <div class="modal-actions">
+        <button type="button" id="btn-save-cfg" class="primary-btn">保存并同步</button>
+        <button type="button" id="btn-clear-cfg" class="danger-btn">清除 Token</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 主内容 -->
+  <main id="main" class="main">
+    <!-- 未连接引导页 -->
+    <section id="setup-view" class="setup-view" hidden>
+      <div class="setup-card">
+        <h1>连接你的私有训练卡司</h1>
+        <p class="setup-desc">本阅读器壳子本身<strong>不包含任何文档数据</strong>。你的卡司安全留在私有仓库里，只在你自己的手机/电脑浏览器中输入一次只读 Token 后加载阅读。</p>
+
+        <div class="setup-form">
+          <label for="setup-repo">仓库（格式：用户名/仓库名）</label>
+          <input id="setup-repo" type="text" value="LadyYaya04/writing-cards" autocomplete="off">
+
+          <label for="setup-branch">分支</label>
+          <input id="setup-branch" type="text" value="main" autocomplete="off">
+
+          <label for="setup-token">GitHub 只读 Token</label>
+          <input id="setup-token" type="password" placeholder="粘贴 github_pat_... 或 ghp_..." autocomplete="off">
+
+          <button type="button" id="btn-connect" class="primary-btn wide">连接并开始阅读</button>
+          <div id="setup-error" class="error-msg" hidden></div>
+        </div>
+
+        <details class="setup-help">
+          <summary>怎么生成只读 Token（30 秒搞定）</summary>
+          <ol>
+            <li>打开 GitHub → 右上角头像 → <strong>Settings</strong> → <strong>Developer settings</strong> → <strong>Personal access tokens</strong> → <strong>Fine-grained tokens</strong>。</li>
+            <li>点 <strong>Generate new token</strong>，名称随便填（如 <code>cards-reader</code>），过期时间选长一点（如 90 天或 1 年）。</li>
+            <li><strong>Repository access</strong> 选 <strong>Only select repositories</strong>，只勾选 <code>writing-cards</code>。</li>
+            <li><strong>Permissions → Repository permissions → Contents</strong> 选 <strong>Read-only</strong>。</li>
+            <li>生成后复制，粘贴到上面输入框即可（Token 只保存在你本机浏览器里）。</li>
+          </ol>
+        </details>
+      </div>
+    </section>
+
+    <!-- 欢迎/首页书架 -->
+    <section id="home-view" class="home-view" hidden>
+      <div class="home-hero">
+        <h1>训练卡司书架</h1>
+        <p id="home-stats" class="home-stats"></p>
+      </div>
+      <div id="continue-box" class="continue-box" hidden></div>
+      <div id="home-groups" class="home-groups"></div>
+    </section>
+
+    <!-- 文章阅读视图 -->
+    <article id="reader-view" class="reader-view" hidden>
+      <div class="doc-meta">
+        <span id="doc-folder" class="doc-folder"></span>
+        <span id="doc-reading-time" class="doc-time"></span>
+      </div>
+      <div id="doc-body" class="prose"></div>
+      <footer id="doc-footer" class="doc-footer">
+        <button type="button" id="btn-prev" class="nav-btn" hidden></button>
+        <button type="button" id="btn-next" class="nav-btn" hidden></button>
+      </footer>
+    </article>
+
+    <!-- 加载/提示 -->
+    <div id="toast" class="toast" hidden></div>
+  </main>
+
+  <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,16 @@
+{
+  "name": "训练卡司阅读器",
+  "short_name": "训练卡司",
+  "description": "连接私有仓库的移动端训练卡司电子书阅读器",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#f4efe6",
+  "theme_color": "#f4efe6",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
