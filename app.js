@@ -15,6 +15,7 @@
   let prefs = loadJSON(LS.prefs, DEFAULT_PREFS);
   let favs = new Set(loadJSON(LS.favs, []));
   let files = loadJSON(LS.tree, []); // [{path, sha, ext, dir, name, title}]
+  let docxMap = loadJSON("wc_docxmap_v1", {}); // { "dir/title": fileObj }
   let currentPath = null;
   let currentTab = "all";
 
@@ -100,6 +101,9 @@
       const rawFiles = (data.tree || [])
         .filter((it) => it.type === "blob" && /\.(md|docx)$/i.test(it.path))
         .map((it) => ({ ...splitPath(it.path), sha: it.sha }));
+      docxMap = {};
+      rawFiles.filter((f) => f.ext === "docx").forEach((f) => { docxMap[f.dir + "/" + f.title] = f; });
+      saveJSON("wc_docxmap_v1", docxMap);
       const mdKeys = new Set(rawFiles.filter((f) => f.ext === "md").map((f) => f.dir + "/" + f.title));
       files = rawFiles
         .filter((f) => f.ext === "md" || !mdKeys.has(f.dir + "/" + f.title))
@@ -360,6 +364,63 @@
     }
   }
 
+  let mammothPromise = null;
+  function loadMammoth() {
+    if (window.mammoth) return Promise.resolve(window.mammoth);
+    if (!mammothPromise) {
+      mammothPromise = new Promise((resolve, reject) => {
+        const s = document.createElement("script");
+        s.src = "vendor/mammoth.browser.min.js?v=4";
+        s.onload = () => window.mammoth ? resolve(window.mammoth) : reject(new Error("mammoth 加载失败"));
+        s.onerror = () => { mammothPromise = null; reject(new Error("无法加载 .docx 解析器")); };
+        document.head.appendChild(s);
+      });
+    }
+    return mammothPromise;
+  }
+
+  async function renderDocxInline(file, body) {
+    $("btn-toc").hidden = true;
+    body.innerHTML = `<div class="empty-hint">正在下载并本地解析 Word 文档（仅在你手机内处理，不会上传第三方）…</div>`;
+    try {
+      const [mammothLib, res] = await Promise.all([
+        loadMammoth(),
+        fetch(`https://api.github.com/repos/${cfg.repo}/git/blobs/${file.sha}`, {
+          headers: { Authorization: `Bearer ${cfg.token}`, Accept: "application/vnd.github.raw" }
+        })
+      ]);
+      if (!res.ok) throw new Error(`下载 .docx 失败 (${res.status})`);
+      const arrayBuffer = await res.arrayBuffer();
+      const result = await mammothLib.convertToHtml({ arrayBuffer });
+
+      const bar = document.createElement("div");
+      bar.className = "docx-banner";
+      bar.innerHTML = `<span>已本地直读原版 .docx（含图片/表格）</span><button type="button" class="text-btn" id="btn-dl-docx-top">下载原文件</button>`;
+
+      const content = document.createElement("div");
+      content.innerHTML = result.value || `<div class="empty-hint">文档内容为空</div>`;
+      content.querySelectorAll("table").forEach((tbl) => {
+        const w = document.createElement("div");
+        w.className = "table-wrap";
+        tbl.parentNode.insertBefore(w, tbl);
+        w.appendChild(tbl);
+      });
+
+      body.innerHTML = "";
+      body.appendChild(bar);
+      body.appendChild(content);
+      $("btn-dl-docx-top").onclick = () => downloadDocx(file);
+      const mins = Math.max(1, Math.round((content.textContent || "").replace(/\s+/g, "").length / 450));
+      $("doc-reading-time").textContent = `原版 DOCX · 约 ${mins} 分钟`;
+      buildToc();
+      window.scrollTo({ top: 0 });
+      $("progress-bar").style.width = "0%";
+    } catch (e) {
+      body.innerHTML = `<div class="docx-card"><h2>${escapeHtml(file.title)}</h2><p>${escapeHtml(e.message)}</p><button type="button" id="btn-dl-docx" class="primary-btn">改为下载 .docx 文件</button></div>`;
+      $("btn-dl-docx").onclick = () => downloadDocx(file);
+    }
+  }
+
   async function downloadDocx(file) {
     toast("正在下载文档…");
     try {
@@ -397,11 +458,8 @@
 
     const body = $("doc-body");
     if (file.ext === "docx") {
-      $("btn-toc").hidden = true;
-      body.innerHTML = `<div class="docx-card"><h2>${escapeHtml(file.title)}</h2><p>这是一个 Word (.docx) 文档，手机浏览器无法直接按电子书排版预览，你可以点击下方按钮从私有仓库直接下载后打开。</p><button type="button" id="btn-dl-docx" class="primary-btn">下载 .docx 文件</button></div>`;
-      $("btn-dl-docx").onclick = () => downloadDocx(file);
+      await renderDocxInline(file, body);
       renderPrevNext(file);
-      window.scrollTo({ top: 0 });
       return;
     }
 
@@ -409,10 +467,19 @@
     try {
       const md = await fetchFileContent(file);
       const mins = Math.max(1, Math.round(md.replace(/\s+/g, "").length / 450));
+      const matchedDocx = docxMap[file.dir + "/" + file.title];
       $("doc-reading-time").textContent = `约 ${mins} 分钟`;
 
       const html = renderMdRaw(convertCallouts(md));
       body.innerHTML = html;
+
+      if (matchedDocx) {
+        const sw = document.createElement("div");
+        sw.className = "docx-banner";
+        sw.innerHTML = `<span>当前为轻量排版版</span><button type="button" class="text-btn" id="btn-view-orig-docx">直读原版 .docx（含原图）</button>`;
+        body.prepend(sw);
+        $("btn-view-orig-docx").onclick = () => renderDocxInline(matchedDocx, body);
+      }
 
       // 表格横向滚动包裹
       body.querySelectorAll("table").forEach((tbl) => {

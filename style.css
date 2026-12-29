@@ -524,6 +524,29 @@ button { cursor: pointer; background: none; border: none; }
 .prose th { background: var(--surface-2); font-weight: 600; white-space: nowrap; }
 .prose tr:last-child td { border-bottom: none; }
 
+.prose img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 10px;
+  display: block;
+  margin: 1em auto;
+  border: 1px solid var(--border);
+}
+
+.docx-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  margin-bottom: 14px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
 .docx-card {
   background: var(--surface);
   border: 1px solid var(--border);
