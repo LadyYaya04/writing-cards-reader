@@ -97,9 +97,12 @@
     try {
       const res = await ghFetch(`/repos/${cfg.repo}/git/trees/${encodeURIComponent(cfg.branch)}?recursive=1`);
       const data = await res.json();
-      files = (data.tree || [])
+      const rawFiles = (data.tree || [])
         .filter((it) => it.type === "blob" && /\.(md|docx)$/i.test(it.path))
-        .map((it) => ({ ...splitPath(it.path), sha: it.sha }))
+        .map((it) => ({ ...splitPath(it.path), sha: it.sha }));
+      const mdKeys = new Set(rawFiles.filter((f) => f.ext === "md").map((f) => f.dir + "/" + f.title));
+      files = rawFiles
+        .filter((f) => f.ext === "md" || !mdKeys.has(f.dir + "/" + f.title))
         .sort((a, b) => a.path.localeCompare(b.path, "zh-CN"));
       saveJSON(LS.tree, files);
       $("repo-badge").textContent = `${files.length} 篇`;
