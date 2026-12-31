@@ -18,7 +18,33 @@
   let files = loadJSON(LS.tree, []); // [{path, sha, ext, dir, name, title}]
   let docxMap = loadJSON("wc_docxmap_v1", {}); // { "dir/title": fileObj }
   let currentPath = null;
+  let currentFolderId = null;
   let currentTab = "all";
+
+  const TOP_GROUPS = [
+    { id: "gemini-a", label: "Gemini A", desc: "原 Gemini 研读 · 救猫咪 / 故事 / 菲尔德 / 麦基", prefixes: ["GeminiA", "Gemini研读"] },
+    { id: "gemini-b", label: "Gemini B", desc: "Task 输出 · 独立卡司池", prefixes: ["gemini B"] },
+    { id: "gpt", label: "GPT", desc: "ChatGPT 独立研读与卡司训练", prefixes: ["chatgpt独立研读与卡司训练"] },
+    { id: "antigravity", label: "Antigravity", desc: "研读总控、书目卡片与席位演化", prefixes: ["Antigravity研读与卡司训练"] },
+    { id: "mckee", label: "麦基工程指导", desc: "小说工程指导与深度精读底稿", prefixes: ["麦基小说工程指导"] }
+  ];
+
+  function getTopGroup(file) {
+    const topDir = (file.dir || "").split("/")[0];
+    return TOP_GROUPS.find((g) => g.prefixes.includes(topDir)) || null;
+  }
+
+  function getSubLabel(file, group) {
+    const dir = file.dir || "";
+    if (!group) return "其他";
+    const matched = group.prefixes.find((p) => dir === p || dir.startsWith(p + "/"));
+    if (!matched || dir === matched) return matched === "GeminiA" ? "总览 / 救猫咪" : "全部文档";
+    const rel = dir.slice(matched.length + 1);
+    return rel
+      .replace(/^Gemini独立卡司池\/麦基\//, "")
+      .replace(/^麦基\//, "麦基 · ")
+      .replace(/\//g, " · ");
+  }
 
   const $ = (id) => document.getElementById(id);
 
@@ -269,6 +295,7 @@
   function showSetup(errMsg = "") {
     $("setup-view").hidden = false;
     $("home-view").hidden = true;
+    $("folder-view").hidden = true;
     $("reader-view").hidden = true;
     $("btn-fav").hidden = true;
     $("btn-toc").hidden = true;
@@ -283,8 +310,10 @@
 
   function showHome() {
     currentPath = null;
+    currentFolderId = null;
     $("setup-view").hidden = true;
     $("home-view").hidden = false;
+    $("folder-view").hidden = true;
     $("reader-view").hidden = true;
     $("btn-fav").hidden = true;
     $("btn-toc").hidden = true;
@@ -295,38 +324,79 @@
     window.scrollTo({ top: 0 });
   }
 
-  function groupFiles(list) {
-    const map = new Map();
-    for (const f of list) {
-      if (!map.has(f.dir)) map.set(f.dir, []);
-      map.get(f.dir).push(f);
-    }
-    const order = [
-      "首页",
-      "Antigravity研读与卡司训练",
-      "麦基小说工程指导",
-      "chatgpt独立研读与卡司训练",
-      "GeminiA",
-      "gemini B",
-      "Gemini研读"
-    ];
-    const rank = (dir) => {
-      const top = dir.split("/")[0];
-      const idx = order.indexOf(top);
-      return idx === -1 ? 99 : idx;
-    };
-    return Array.from(map.entries()).sort((a, b) => {
-      const ra = rank(a[0]);
-      const rb = rank(b[0]);
-      if (ra !== rb) return ra - rb;
-      return a[0].localeCompare(b[0], "zh-CN");
+  function showFolder(groupId) {
+    const group = TOP_GROUPS.find((g) => g.id === groupId);
+    if (!group) { showHome(); return; }
+    currentPath = null;
+    currentFolderId = groupId;
+    $("setup-view").hidden = true;
+    $("home-view").hidden = true;
+    $("folder-view").hidden = false;
+    $("reader-view").hidden = true;
+    $("btn-fav").hidden = true;
+    $("btn-toc").hidden = true;
+    $("topbar-title").textContent = group.label;
+    $("progress-bar").style.width = "0%";
+
+    const items = files.filter((f) => {
+      const g = getTopGroup(f);
+      return g && g.id === groupId;
     });
+    $("folder-title").textContent = group.label;
+
+    const subMap = new Map();
+    for (const f of items) {
+      const sub = getSubLabel(f, group);
+      if (!subMap.has(sub)) subMap.set(sub, []);
+      subMap.get(sub).push(f);
+    }
+    const subEntries = Array.from(subMap.entries()).sort((a, b) => a[0].localeCompare(b[0], "zh-CN"));
+    $("folder-count").textContent = subEntries.length > 1 ? `${subEntries.length} 个子类 · ${items.length} 篇` : `${items.length} 篇`;
+
+    const wrap = $("folder-subs");
+    wrap.innerHTML = "";
+    if (subEntries.length === 1) {
+      const card = document.createElement("div");
+      card.className = "sub-card";
+      const list = document.createElement("div");
+      list.className = "sub-card-list";
+      for (const f of subEntries[0][1]) {
+        const btn = document.createElement("button");
+        btn.className = "group-link";
+        btn.innerHTML = `<span>${escapeHtml(f.title)}</span>${f.ext === "docx" ? '<span class="ext-tag">DOCX</span>' : favs.has(f.path) ? '<span style="color:var(--accent)">★</span>' : ""}`;
+        btn.onclick = () => openFile(f.path);
+        list.appendChild(btn);
+      }
+      card.appendChild(list);
+      wrap.appendChild(card);
+    } else {
+      for (const [subName, subItems] of subEntries) {
+        const det = document.createElement("details");
+        det.className = "sub-card";
+        det.open = subEntries.length <= 4;
+        const sum = document.createElement("summary");
+        sum.innerHTML = `<span>${escapeHtml(subName)}</span><span class="count">${subItems.length} 篇</span>`;
+        det.appendChild(sum);
+        const list = document.createElement("div");
+        list.className = "sub-card-list";
+        for (const f of subItems) {
+          const btn = document.createElement("button");
+          btn.className = "group-link";
+          btn.innerHTML = `<span>${escapeHtml(f.title)}</span>${f.ext === "docx" ? '<span class="ext-tag">DOCX</span>' : favs.has(f.path) ? '<span style="color:var(--accent)">★</span>' : ""}`;
+          btn.onclick = () => openFile(f.path);
+          list.appendChild(btn);
+        }
+        det.appendChild(list);
+        wrap.appendChild(det);
+      }
+    }
+    window.scrollTo({ top: 0 });
   }
 
   function renderHome() {
     const mdCount = files.filter((f) => f.ext === "md").length;
     const docxCount = files.filter((f) => f.ext === "docx").length;
-    $("home-stats").textContent = `已连接私有库 ${cfg.repo} · 共 ${mdCount} 篇卡片${docxCount ? ` · ${docxCount} 个 Word 文档` : ""}`;
+    $("home-stats").textContent = `已连接私有库 · 共 ${mdCount} 篇卡片${docxCount ? ` · ${docxCount} 个 Word 文档` : ""}`;
 
     const last = loadJSON(LS.last, null);
     const cbox = $("continue-box");
@@ -341,32 +411,28 @@
 
     const wrap = $("home-groups");
     wrap.innerHTML = "";
-    for (const [dir, items] of groupFiles(files)) {
-      const card = document.createElement("div");
-      card.className = "group-card";
-      const h2 = document.createElement("h2");
-      h2.innerHTML = `${escapeHtml(prettyDir(dir))} <span>${items.length} 篇</span>`;
-      card.appendChild(h2);
+    for (const group of TOP_GROUPS) {
+      const items = files.filter((f) => {
+        const g = getTopGroup(f);
+        return g && g.id === group.id;
+      });
+      if (!items.length) continue;
 
-      const list = document.createElement("div");
-      list.className = "group-links";
-      const preview = items.slice(0, 6);
-      for (const f of preview) {
-        const btn = document.createElement("button");
-        btn.className = "group-link";
-        btn.innerHTML = `<span>${escapeHtml(f.title)}</span>${f.ext === "docx" ? '<span class="ext-tag">DOCX</span>' : ""}`;
-        btn.onclick = () => openFile(f.path);
-        list.appendChild(btn);
-      }
-      card.appendChild(list);
-
-      if (items.length > 6) {
-        const more = document.createElement("button");
-        more.className = "group-more";
-        more.textContent = `查看全部 ${items.length} 篇 →`;
-        more.onclick = () => openDrawer();
-        card.appendChild(more);
-      }
+      const subCount = new Set(items.map((f) => getSubLabel(f, group))).size;
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = "big-card";
+      card.innerHTML = `
+        <div>
+          <div class="big-card-title">${escapeHtml(group.label)}</div>
+          <div class="big-card-desc">${escapeHtml(group.desc)}</div>
+        </div>
+        <div class="big-card-meta">
+          <span class="big-card-count">${items.length} 篇</span>
+          <span class="big-card-desc">${subCount > 1 ? subCount + " 个子类" : "点击展开"}</span>
+        </div>
+      `;
+      card.onclick = () => showFolder(group.id);
       wrap.appendChild(card);
     }
   }
@@ -384,23 +450,53 @@
       return;
     }
 
-    for (const [dir, items] of groupFiles(list)) {
+    for (const group of TOP_GROUPS) {
+      const gItems = list.filter((f) => {
+        const g = getTopGroup(f);
+        return g && g.id === group.id;
+      });
+      if (!gItems.length) continue;
+
       const details = document.createElement("details");
       details.className = "tree-group";
-      details.open = !!kw || items.some((f) => f.path === currentPath) || dir === "Antigravity研读与卡司训练" || dir === "麦基小说工程指导";
+      details.open = !!kw || gItems.some((f) => f.path === currentPath) || currentFolderId === group.id;
       const summary = document.createElement("summary");
-      summary.innerHTML = `<span>${escapeHtml(prettyDir(dir))}</span><span class="count">${items.length}</span>`;
+      summary.innerHTML = `<span>${escapeHtml(group.label)}</span><span class="count">${gItems.length}</span>`;
       details.appendChild(summary);
 
-      for (const f of items) {
-        const btn = document.createElement("button");
-        btn.className = "tree-item" + (f.path === currentPath ? " active" : "");
-        btn.innerHTML = `<span>${escapeHtml(f.title)}</span>${f.ext === "docx" ? '<span class="ext-tag">DOCX</span>' : favs.has(f.path) ? '<span style="color:var(--accent)">★</span>' : ""}`;
-        btn.onclick = () => {
-          closeDrawers();
-          openFile(f.path);
-        };
-        details.appendChild(btn);
+      const subMap = new Map();
+      for (const f of gItems) {
+        const sub = getSubLabel(f, group);
+        if (!subMap.has(sub)) subMap.set(sub, []);
+        subMap.get(sub).push(f);
+      }
+      const subEntries = Array.from(subMap.entries()).sort((a, b) => a[0].localeCompare(b[0], "zh-CN"));
+
+      if (subEntries.length === 1) {
+        for (const f of subEntries[0][1]) {
+          const btn = document.createElement("button");
+          btn.className = "tree-item" + (f.path === currentPath ? " active" : "");
+          btn.innerHTML = `<span>${escapeHtml(f.title)}</span>${f.ext === "docx" ? '<span class="ext-tag">DOCX</span>' : favs.has(f.path) ? '<span style="color:var(--accent)">★</span>' : ""}`;
+          btn.onclick = () => { closeDrawers(); openFile(f.path); };
+          details.appendChild(btn);
+        }
+      } else {
+        for (const [subName, subItems] of subEntries) {
+          const sdet = document.createElement("details");
+          sdet.className = "sub-tree-group";
+          sdet.open = !!kw || subItems.some((f) => f.path === currentPath);
+          const ssum = document.createElement("summary");
+          ssum.innerHTML = `<span>${escapeHtml(subName)}</span><span class="count">${subItems.length}</span>`;
+          sdet.appendChild(ssum);
+          for (const f of subItems) {
+            const btn = document.createElement("button");
+            btn.className = "tree-item" + (f.path === currentPath ? " active" : "");
+            btn.innerHTML = `<span>${escapeHtml(f.title)}</span>${f.ext === "docx" ? '<span class="ext-tag">DOCX</span>' : favs.has(f.path) ? '<span style="color:var(--accent)">★</span>' : ""}`;
+            btn.onclick = () => { closeDrawers(); openFile(f.path); };
+            sdet.appendChild(btn);
+          }
+          details.appendChild(sdet);
+        }
       }
       wrap.appendChild(details);
     }
@@ -490,6 +586,7 @@
 
     $("setup-view").hidden = true;
     $("home-view").hidden = true;
+    $("folder-view").hidden = true;
     $("reader-view").hidden = false;
     $("btn-fav").hidden = false;
     $("btn-fav").classList.toggle("active", favs.has(file.path));
@@ -613,6 +710,7 @@
 
   // 事件绑定
   $("btn-menu").onclick = openDrawer;
+  $("btn-folder-back").onclick = showHome;
   $("btn-toc").onclick = openToc;
   $("btn-toc-close").onclick = closeDrawers;
   $("drawer-backdrop").onclick = closeDrawers;
