@@ -3,6 +3,7 @@
     cfg: "wc_cfg_v1",
     prefs: "wc_prefs_v1",
     tree: "wc_tree_v1",
+    head: "wc_head_v1",
     favs: "wc_favs_v1",
     last: "wc_last_v1",
     docPrefix: "wc_doc_v1:"
@@ -69,7 +70,12 @@
     if (dir === "首页") return "首页索引";
     if (dir === "Antigravity研读与卡司训练") return "Antigravity 研读与卡司";
     if (dir === "chatgpt独立研读与卡司训练") return "ChatGPT 独立研读与卡司";
+    if (dir === "GeminiA") return "Gemini A · 原研读与救猫咪";
+    if (dir.startsWith("GeminiA/")) return "Gemini A · " + dir.split("/").slice(1).join(" / ");
+    if (dir === "gemini B") return "Gemini B · Task 输出";
+    if (dir.startsWith("gemini B/")) return "Gemini B · " + dir.split("/").slice(1).join(" / ");
     if (dir === "Gemini研读") return "Gemini 研读";
+    if (dir.startsWith("Gemini研读/")) return "Gemini 研读 · " + dir.split("/").slice(1).join(" / ");
     if (dir === "麦基小说工程指导") return "麦基小说工程指导";
     if (dir.startsWith("麦基小说工程指导/")) return "麦基 · " + dir.split("/").slice(1).join(" / ");
     return dir;
@@ -109,6 +115,12 @@
         .filter((f) => f.ext === "md" || !mdKeys.has(f.dir + "/" + f.title))
         .sort((a, b) => a.path.localeCompare(b.path, "zh-CN"));
       saveJSON(LS.tree, files);
+      // 记录最新 commit SHA 用于下次打开时自动检测更新
+      try {
+        const cRes = await ghFetch(`/repos/${cfg.repo}/commits/${encodeURIComponent(cfg.branch)}`);
+        const cData = await cRes.json();
+        if (cData && cData.sha) localStorage.setItem(LS.head, cData.sha);
+      } catch {}
       $("repo-badge").textContent = `${files.length} 篇`;
       renderTree();
       renderHome();
@@ -116,6 +128,29 @@
     } catch (e) {
       if (showMsg) toast(e.message);
       throw e;
+    }
+  }
+
+  let checkingUpdate = false;
+  async function checkForUpdates(silentIfSame = true) {
+    if (!cfg.token || checkingUpdate) return;
+    checkingUpdate = true;
+    try {
+      const prevHead = localStorage.getItem(LS.head) || "";
+      const cRes = await ghFetch(`/repos/${cfg.repo}/commits/${encodeURIComponent(cfg.branch)}`);
+      const cData = await cRes.json();
+      const latestHead = cData && cData.sha ? cData.sha : "";
+      if (latestHead && latestHead !== prevHead) {
+        const prevCount = files.length;
+        await syncTree(false);
+        const diff = files.length - prevCount;
+        const diffText = diff > 0 ? `，新增 ${diff} 篇` : diff < 0 ? `，移除 ${-diff} 篇` : "，内容已刷新";
+        toast(`检测到新更新${diffText}（共 ${files.length} 篇）`);
+      } else if (!silentIfSame) {
+        toast(`已是最新（共 ${files.length} 篇）`);
+      }
+    } catch {} finally {
+      checkingUpdate = false;
     }
   }
 
@@ -271,12 +306,19 @@
       "Antigravity研读与卡司训练",
       "麦基小说工程指导",
       "chatgpt独立研读与卡司训练",
+      "GeminiA",
+      "gemini B",
       "Gemini研读"
     ];
+    const rank = (dir) => {
+      const top = dir.split("/")[0];
+      const idx = order.indexOf(top);
+      return idx === -1 ? 99 : idx;
+    };
     return Array.from(map.entries()).sort((a, b) => {
-      const ia = order.indexOf(a[0]);
-      const ib = order.indexOf(b[0]);
-      if (ia !== -1 || ib !== -1) return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+      const ra = rank(a[0]);
+      const rb = rank(b[0]);
+      if (ra !== rb) return ra - rb;
       return a[0].localeCompare(b[0], "zh-CN");
     });
   }
@@ -665,6 +707,13 @@
     $("progress-bar").style.width = pct.toFixed(1) + "%";
   }, { passive: true });
 
+  // 切回页面时自动检测远端是否有新提交
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && cfg.token) {
+      checkForUpdates(true);
+    }
+  });
+
   // 初始化
   applyPrefs();
   if (!cfg.token) {
@@ -672,7 +721,7 @@
   } else if (files.length) {
     $("repo-badge").textContent = `${files.length} 篇`;
     showHome();
-    syncTree(false).catch(() => {});
+    checkForUpdates(true);
   } else {
     syncTree(false).then(() => showHome()).catch((e) => showSetup(e.message));
   }
